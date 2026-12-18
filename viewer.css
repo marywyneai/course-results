@@ -43,3 +43,7 @@ dialog::backdrop{background:#000c}
 .dialog-head a{padding:.2rem .35rem;border:0;background:none;color:#b8c5ff;text-decoration:underline;text-underline-offset:.14em}
 dialog iframe{display:block;width:100%;height:calc(100% - 53px);border:0;background:#fff}
 @media (max-width:480px){.bar{gap:4px;padding-inline:5px}.bar button,.bar select{padding:.45rem}.viewport{padding:4px}.counter{font-size:.7rem}}
+
+.demo-shell[data-loading]::after{content:"загружается…";position:absolute;inset:0;display:grid;place-items:center;
+  pointer-events:none;color:#555;background:#fff;font:1.55cqw/1.1 Tinos,'Times New Roman',serif}
+.alarm-window[data-loading]::after{background:#291c36;color:#fff}

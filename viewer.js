@@ -15,37 +15,104 @@ const reelVideo = reel.querySelector('video');
 const reelArc = reel.querySelector('.elapsed');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let index = 0;
+const warmedImages = new Set();
+const warmedFrames = new Set();
+let warmTask;
+const canPrefetch = !navigator.connection?.saveData &&
+  !['2g', 'slow-2g'].includes(navigator.connection?.effectiveType);
+
 function projectUrl(key, url) {
   return embeddedDemos[key] ?? url;
 }
 
-function startGifs(slide) {
-  for (const img of slide.querySelectorAll('img[data-gif]')) {
-    if (img.hasAttribute('src') || img.dataset.loading) continue;
-    const hash = img.dataset.gif;
+function waitForImage(url, priority) {
+  const img = new Image();
+  img.fetchPriority = priority;
+  img.src = url;
+  return img.decode().then(() => url);
+}
+
+function animationUrl(hash, priority) {
+  if (!gifUrls.has(hash)) {
     const media = gifAssets[hash];
-    if (typeof media === 'string') {
-      img.src = media;
-      continue;
-    }
-    const [type, chunks] = media;
-    img.dataset.loading = 'true';
-    if (!gifUrls.has(hash)) {
-      gifUrls.set(hash, Promise.all(chunks.map(async url => {
-        const response = await fetch(url);
+    const source = typeof media === 'string' ? Promise.resolve(media) :
+      Promise.all(media[1].map(async url => {
+        const response = await fetch(url, {priority});
         if (!response.ok) throw new Error('Animation HTTP ' + response.status);
         return response.arrayBuffer();
-      })).then(parts => URL.createObjectURL(new Blob(parts, {type}))).catch(error => {
-        gifUrls.delete(hash);
+      })).then(parts => URL.createObjectURL(new Blob(parts, {type:media[0]})));
+    gifUrls.set(hash, source.then(async url => {
+      try {
+        return await waitForImage(url, priority);
+      } catch (error) {
+        if (url.startsWith('blob:')) URL.revokeObjectURL(url);
         throw error;
-      }));
-    }
-    gifUrls.get(hash).then(url => {
-      img.src = url;
-    }).catch(() => {
-      img.closest('.slide').classList.add('animation-error');
-    }).finally(() => delete img.dataset.loading);
+      }
+    }).catch(error => {
+      gifUrls.delete(hash);
+      throw error;
+    }));
   }
+  return gifUrls.get(hash);
+}
+
+function startGifs(slide) {
+  for (const img of slide.querySelectorAll('img[data-gif]')) {
+    if (img.dataset.animated || img.dataset.loading) continue;
+    img.dataset.loading = 'true';
+    animationUrl(img.dataset.gif, 'auto').then(url => {
+      img.src = url;
+      img.dataset.animated = 'true';
+    }).catch(() => {}).finally(() => delete img.dataset.loading);
+  }
+}
+
+function warmSlide(slide) {
+  if (!slide) return;
+  for (const img of slide.querySelectorAll('img[src]')) {
+    if (warmedImages.has(img.src)) continue;
+    warmedImages.add(img.src);
+    waitForImage(img.src, 'low').catch(() => warmedImages.delete(img.src));
+  }
+  // Start the large requests only after the current slide can paint.
+  for (const img of slide.querySelectorAll('img[data-gif]')) {
+    animationUrl(img.dataset.gif, 'low').catch(() => {});
+  }
+  const frame = slide.querySelector('iframe[data-src]');
+  if (!frame) return;
+  const url = new URL(projectUrl(frame.dataset.project, frame.dataset.src), location.href);
+  if (url.origin !== location.origin || warmedFrames.has(url.href)) return;
+  warmedFrames.add(url.href);
+  fetch(url.href, {priority:'low'}).then(response => {
+    if (!response.ok) throw new Error('Preview HTTP ' + response.status);
+    return response.arrayBuffer();
+  }).catch(() => warmedFrames.delete(url.href));
+}
+
+function scheduleWarmSlide(target) {
+  if (!canPrefetch || !slides[target]) return;
+  if (warmTask !== undefined) {
+    if (window.cancelIdleCallback) cancelIdleCallback(warmTask);
+    else clearTimeout(warmTask);
+  }
+  const go = () => {
+    warmTask = undefined;
+    if (target === index + 1) warmSlide(slides[target]);
+  };
+  warmTask = window.requestIdleCallback ? requestIdleCallback(go, {timeout:1400}) :
+    setTimeout(go, 450);
+}
+
+function loadPreview(frame) {
+  frame.parentElement.dataset.loading = 'true';
+  frame.onload = () => delete frame.parentElement.dataset.loading;
+  frame.src = projectUrl(frame.dataset.project, frame.dataset.src);
+}
+
+function clearPreview(frame) {
+  frame.onload = null;
+  frame.removeAttribute('src');
+  delete frame.parentElement.dataset.loading;
 }
 
 function setReelAudio(on) {
@@ -110,7 +177,8 @@ function showSlide(target) {
   const selected = Math.min(slides.length - 1, Math.max(0, target));
   if (selected !== index) {
     if (reel.closest('.slide') === slides[index]) pauseReel();
-    slides[index].querySelector('iframe')?.removeAttribute('src');
+    const previousFrame = slides[index].querySelector('iframe');
+    if (previousFrame) clearPreview(previousFrame);
     slides[index].hidden = true;
   }
   index = selected;
@@ -124,8 +192,9 @@ function showSlide(target) {
   const frame = slide.querySelector('iframe[data-src]');
   if (frame && !frame.hasAttribute('src')) {
     fitDemo(frame.parentElement);
-    frame.src = projectUrl(frame.dataset.project, frame.dataset.src);
+    loadPreview(frame);
   }
+  scheduleWarmSlide(index + 1);
   jump.value = String(index);
   counter.textContent = (index + 1) + ' / ' + slides.length;
   prev.disabled = index === 0;
@@ -142,7 +211,7 @@ function openDemo(key) {
   const [name, url] = demos[key];
   const destination = projectUrl(key, url);
   const preview = slides[index].querySelector('iframe');
-  preview?.removeAttribute('src');
+  if (preview) clearPreview(preview);
   document.querySelector('#dialog-title').textContent = name;
   document.querySelector('#open-demo').href = destination;
   fullDemo.title = name + ' — интерактивное демо';

@@ -16,8 +16,8 @@ const reelArc = reel.querySelector('.elapsed');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 let index = 0;
 const warmedImages = new Set();
-const warmedFrames = new Set();
 let warmTask;
+let warmedSlide;
 const canPrefetch = !navigator.connection?.saveData &&
   !['2g', 'slow-2g'].includes(navigator.connection?.effectiveType);
 
@@ -79,14 +79,18 @@ function warmSlide(slide) {
     animationUrl(img.dataset.gif, 'low').catch(() => {});
   }
   const frame = slide.querySelector('iframe[data-src]');
-  if (!frame) return;
-  const url = new URL(projectUrl(frame.dataset.project, frame.dataset.src), location.href);
-  if (url.origin !== location.origin || warmedFrames.has(url.href)) return;
-  warmedFrames.add(url.href);
-  fetch(url.href, {priority:'low'}).then(response => {
-    if (!response.ok) throw new Error('Preview HTTP ' + response.status);
-    return response.arrayBuffer();
-  }).catch(() => warmedFrames.delete(url.href));
+  if (!frame || frame.hasAttribute('src') || dialog.open) return;
+  warmedSlide = slide;
+  slide.dataset.prewarming = 'true';
+  fitDemo(frame.parentElement);
+  loadPreview(frame);
+}
+
+function releaseWarmedSlide(activeSlide) {
+  if (!warmedSlide) return;
+  if (warmedSlide !== activeSlide) clearPreview(warmedSlide.querySelector('iframe'));
+  delete warmedSlide.dataset.prewarming;
+  warmedSlide = undefined;
 }
 
 function scheduleWarmSlide(target) {
@@ -184,6 +188,7 @@ function showSlide(target) {
   index = selected;
   const slide = slides[index];
   slide.hidden = false;
+  releaseWarmedSlide(slide);
   if (reel.closest('.slide') === slide && !reduceMotion.matches && !reelVideo.hasAttribute('src')) {
     loadReel();
     reelVideo.play().catch(() => {});
